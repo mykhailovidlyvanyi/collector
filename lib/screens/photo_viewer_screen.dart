@@ -24,7 +24,7 @@ class PhotoViewerScreen extends StatefulWidget {
 class _PhotoViewerScreenState extends State<PhotoViewerScreen>
     with SingleTickerProviderStateMixin {
   final TransformationController _transformationController =
-  TransformationController();
+      TransformationController();
   AnimationController? _animationController;
   Animation<Matrix4>? _animation;
   TapDownDetails? _doubleTapDetails;
@@ -32,7 +32,12 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
   late PageController _pageController;
   int _currentIndex = 0;
   int _rotationDegrees = 0;
-  bool _isEditing = false; // 🆕 режим редагування
+  bool _isEditing = false;
+  ScrollPhysics _physics = const BouncingScrollPhysics();
+
+  // 🆕 Cache for resolved files
+  List<File?> _resolvedFiles = [];
+  bool _isLoading = true;
 
   @override
   void initState() {
@@ -40,11 +45,48 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
     _pageController = PageController(initialPage: widget.initialIndex);
     _currentIndex = widget.initialIndex;
 
-    _animationController =
-    AnimationController(vsync: this, duration: const Duration(milliseconds: 250))
+    // Initialize list with nulls
+    _resolvedFiles = List<File?>.filled(widget.imagePaths.length, null);
+
+    _preloadImages();
+
+    _animationController = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 250))
       ..addListener(() {
         _transformationController.value = _animation!.value;
       });
+
+    _transformationController.addListener(_onTransformationChange);
+  }
+
+  Future<void> _preloadImages() async {
+    for (int i = 0; i < widget.imagePaths.length; i++) {
+      final path = await AppPaths.resolveImagePath(widget.imagePaths[i]);
+      if (mounted) {
+        setState(() {
+          _resolvedFiles[i] = File(path);
+        });
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _isLoading = false;
+      });
+    }
+  }
+
+  void _onTransformationChange() {
+    final scale = _transformationController.value.getMaxScaleOnAxis();
+    // Using a threshold slightly above 1.0 to avoid flickering
+    final newPhysics = scale > 1.001
+        ? const NeverScrollableScrollPhysics()
+        : const BouncingScrollPhysics();
+
+    if (_physics != newPhysics) {
+      setState(() {
+        _physics = newPhysics;
+      });
+    }
   }
 
   @override
@@ -101,16 +143,14 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
   Future<void> _saveRotation() async {
     try {
       final resolved =
-      await AppPaths.resolveImagePath(widget.imagePaths[_currentIndex]);
+          await AppPaths.resolveImagePath(widget.imagePaths[_currentIndex]);
       final file = File(resolved);
-      //final file = File("/wrong/path/to/image.jpg"); // щоб перевірити помилку (розкоментувати цей рядок і закоментувати попередній)
 
       if (!file.existsSync()) {
         throw Exception("Файл не знайдено");
       }
 
       final bytes = await file.readAsBytes();
-      //final bytes = Uint8List(0); // щоб перевірити помилку (розкоментувати цей рядок і закоментувати попередній)
       final original = img.decodeImage(bytes);
       if (original == null) {
         throw Exception("Не вдалося декодувати зображення");
@@ -119,9 +159,12 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
       final rotated = img.copyRotate(original, angle: _rotationDegrees);
       await file.writeAsBytes(img.encodeJpg(rotated, quality: 95));
 
-      // 🔄 очищення кешу зображень
+      // 🔄 clear image cache
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
+
+      // Refresh the current image in our local cache
+      await _preloadImages();
 
       setState(() {
         _rotationDegrees = 0;
@@ -143,39 +186,37 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
     }
   }
 
-  Widget _buildImage(String imagePath) {
-    return FutureBuilder<String>(
-      future: AppPaths.resolveImagePath(imagePath),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (!snapshot.hasData) {
-          return const Center(
-            child: Icon(Icons.broken_image, color: Colors.white, size: 100),
-          );
-        }
+  Widget _buildImage(int index) {
+    final file = _resolvedFiles[index];
 
-        final file = File(snapshot.data!);
-        final imageWidget = file.existsSync()
-            ? Image.file(file)
-            : const Icon(Icons.broken_image, color: Colors.white, size: 100);
+    if (_isLoading && file == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
 
-        return GestureDetector(
-          onDoubleTapDown: (details) => _doubleTapDetails = details,
-          onDoubleTap: _handleDoubleTap,
-          child: InteractiveViewer(
-            transformationController: _transformationController,
-            panEnabled: true,
-            minScale: 1.0,
-            maxScale: 4.0,
-            child: Transform.rotate(
-              angle: _rotationDegrees * math.pi / 180,
-              child: Center(child: imageWidget),
-            ),
-          ),
-        );
-      },
+    if (file == null || !file.existsSync()) {
+      return const Center(
+        child: Icon(Icons.broken_image, color: Colors.white, size: 100),
+      );
+    }
+
+    return GestureDetector(
+      onDoubleTapDown: (details) => _doubleTapDetails = details,
+      onDoubleTap: _handleDoubleTap,
+      child: InteractiveViewer(
+        transformationController: _transformationController,
+        panEnabled: true,
+        minScale: 1.0,
+        maxScale: 4.0,
+        child: Transform.rotate(
+          angle: _rotationDegrees * math.pi / 180,
+          child: Center(
+              child: Image.file(
+            file,
+            fit: BoxFit.contain,
+            key: ValueKey(file.lastModifiedSync().millisecondsSinceEpoch),
+          )),
+        ),
+      ),
     );
   }
 
@@ -235,10 +276,10 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
         iconTheme: const IconThemeData(color: Colors.white),
         leading: _isEditing
             ? IconButton(
-          icon: const Icon(Icons.close), // Cancel
-          onPressed: _cancelEdit,
-          tooltip: 'Discard',
-        )
+                icon: const Icon(Icons.close), // Cancel
+                onPressed: _cancelEdit,
+                tooltip: 'Discard',
+              )
             : null,
         actions: [
           if (_isEditing)
@@ -258,6 +299,7 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
       body: Stack(
         children: [
           PageView.builder(
+            physics: _physics,
             controller: _pageController,
             itemCount: widget.imagePaths.length,
             onPageChanged: (index) {
@@ -268,7 +310,7 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
               });
             },
             itemBuilder: (context, index) {
-              return _buildImage(widget.imagePaths[index]);
+              return _buildImage(index);
             },
           ),
           _buildCounter(),
