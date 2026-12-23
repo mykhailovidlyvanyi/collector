@@ -1,14 +1,15 @@
 // ../screens/banknote_form_screen.dart
 
-import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:path/path.dart' as p;
 import '../db/database_helper.dart';
 import '../models/banknote.dart';
-import '../utils/image_utils.dart';
+import '../storage/photo_file.dart';
+import '../storage/unsupported_photo_exception.dart';
 import '../utils/logger_utils.dart';
 import '../utils/file_utils.dart';
+import '../widgets/load_error.dart';
 
 class BanknoteFormScreen extends StatefulWidget {
   final Banknote? note; // null → створення, not null → редагування
@@ -28,16 +29,19 @@ class _BanknoteFormScreenState extends State<BanknoteFormScreen> {
   final _detailsController = TextEditingController();
   final _currencyController = TextEditingController();
 
-  File? _frontImage;
-  File? _backImage;
+  PhotoFile? _frontImage;
+  PhotoFile? _backImage;
 
-  final List<File> _tempFrontImages = [];
-  final List<File> _tempBackImages = [];
+  final List<PhotoFile> _tempFrontImages = [];
+  final List<PhotoFile> _tempBackImages = [];
 
   String? _oldFrontPath;
   String? _oldBackPath;
 
   bool _saved = false; // прапорець чи було збереження
+  bool _storingPhoto = false; // вибране фото ще обробляється
+  bool _saving = false; // банкнота ще записується
+  bool _photosFailed = false; // наявні фото не прочиталися
 
   @override
   void initState() {
@@ -53,12 +57,24 @@ class _BanknoteFormScreenState extends State<BanknoteFormScreen> {
       _oldFrontPath = widget.note!.frontImagePath;
       _oldBackPath = widget.note!.backImagePath;
 
-      AppPaths.resolveImagePath(widget.note!.frontImagePath).then((path) {
-        if (mounted) setState(() => _frontImage = File(path));
+      _loadPhotos(widget.note!);
+    }
+  }
+
+  Future<void> _loadPhotos(Banknote note) async {
+    try {
+      final front = await PhotoFile.resolve(note.frontImagePath);
+      final back = await PhotoFile.resolve(note.backImagePath);
+      if (!mounted) return;
+      setState(() {
+        _photosFailed = false;
+        _frontImage ??= front;
+        _backImage ??= back;
       });
-      AppPaths.resolveImagePath(widget.note!.backImagePath).then((path) {
-        if (mounted) setState(() => _backImage = File(path));
-      });
+    } catch (e) {
+      // Не можна показати «Немає фото»: заміна видалила б справжні фото.
+      logMsg("LOAD-ERR", "Не вдалося прочитати фото: $e");
+      if (mounted) setState(() => _photosFailed = true);
     }
   }
 
@@ -88,17 +104,37 @@ class _BanknoteFormScreenState extends State<BanknoteFormScreen> {
     if (source == null) return;
 
     final picked = await picker.pickImage(source: source);
-    if (picked != null) {
-      final storedName = await AppPaths.saveToDocsReturnName(
-        File(picked.path),
-        isFront ? "front" : "back",
-      );
-      final fullPath = await AppPaths.resolveImagePath(storedName);
-      final newFile = File(fullPath);
+    if (picked != null && mounted) {
+      setState(() => _storingPhoto = true);
 
-      logMsg("ADD", "Додано ${isFront ? "лицьове" : "зворотне"} фото: $fullPath");
+      final PhotoFile newFile;
+      try {
+        newFile = await PhotoFile.save(picked, isFront ? "front" : "back");
+      } catch (e) {
+        logMsg("ADD-ERR", "Не вдалося додати фото: $e");
+        if (mounted) {
+          setState(() => _storingPhoto = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(e is UnsupportedPhotoException
+                  ? "Браузер не підтримує цей формат фото. Виберіть JPEG або PNG"
+                  : "Не вдалося зберегти фото. Перевірте, чи вистачає місця"),
+            ),
+          );
+        }
+        return;
+      }
+
+      // Форму закрили, поки фото записувалося: воно вже нікому не потрібне.
+      if (!mounted) {
+        await FileUtils.deleteFileSafe(newFile, label: "невикористане фото");
+        return;
+      }
+
+      logMsg("ADD", "Додано ${isFront ? "лицьове" : "зворотне"} фото: ${newFile.path}");
 
       setState(() {
+        _storingPhoto = false;
         if (isFront) {
           _frontImage = newFile;
           _tempFrontImages.add(newFile);
@@ -110,7 +146,58 @@ class _BanknoteFormScreenState extends State<BanknoteFormScreen> {
     }
   }
 
+  void _showMessage(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  /// Записує фото й банкноту. Повертає false, якщо нічого не збережено.
+  Future<bool> _store(Banknote note) async {
+    final original = widget.note;
+    try {
+      if (original != null) {
+        // У браузері ту саму банкноту могли змінити в іншій вкладці.
+        final stored =
+            await DatabaseHelper.instance.getBanknoteById(original.id!);
+        if (stored == null) {
+          _showMessage("Цю банкноту вже видалено. Зміни не збережено");
+          return false;
+        }
+        if (!mapEquals(stored.toMap(), original.toMap())) {
+          _showMessage("Банкноту змінено в іншій вкладці. "
+              "Закрийте форму й відкрийте її знову");
+          return false;
+        }
+      }
+
+      await _frontImage!.commit();
+      await _backImage!.commit();
+
+      if (original == null) {
+        await DatabaseHelper.instance.insertBanknote(note);
+      } else if (await DatabaseHelper.instance.updateBanknote(note) == 0) {
+        throw StateError("Банкноти вже немає");
+      }
+      return true;
+    } catch (e) {
+      logMsg("SAVE-ERR", "Не вдалося зберегти банкноту: $e");
+      for (final photo in [_frontImage!, _backImage!]) {
+        try {
+          await photo.rollback();
+        } catch (e) {
+          logMsg("SAVE-ERR", "Не вдалося прибрати фото ${photo.path}: $e");
+        }
+      }
+      _showMessage(
+          "Не вдалося зберегти банкноту. Перевірте, чи вистачає місця");
+      return false;
+    }
+  }
+
   Future<void> _saveBanknote() async {
+    if (_saving) return;
+
     // Перевірка групи полів
     if ((_countryController.text.isEmpty) &&
         (_currencyController.text.isEmpty)) {
@@ -131,15 +218,19 @@ class _BanknoteFormScreenState extends State<BanknoteFormScreen> {
         description: _descriptionController.text,
         details: _detailsController.text,
         currencyName: _currencyController.text,
-        frontImagePath: p.basename(_frontImage!.path),
-        backImagePath: p.basename(_backImage!.path),
+        frontImagePath: _frontImage!.name,
+        backImagePath: _backImage!.name,
       );
 
-      if (widget.note == null) {
-        await DatabaseHelper.instance.insertBanknote(newNote);
-      } else {
-        await DatabaseHelper.instance.updateBanknote(newNote);
+      setState(() => _saving = true);
+      if (!await _store(newNote)) {
+        if (mounted) setState(() => _saving = false);
+        return;
+      }
+      // Відтепер фото належать банкноті, хоч би як завершилося прибирання.
+      _saved = true;
 
+      if (widget.note != null) {
         await FileUtils.deleteReplacedFile(
           _oldFrontPath,
           _frontImage!.path,
@@ -155,7 +246,6 @@ class _BanknoteFormScreenState extends State<BanknoteFormScreen> {
       await FileUtils.deleteTemporaryFiles(_tempFrontImages, _frontImage!, "лицьове");
       await FileUtils.deleteTemporaryFiles(_tempBackImages, _backImage!, "зворотне");
 
-      _saved = true;
       if (mounted) Navigator.pop(context);
     }
   }
@@ -192,16 +282,21 @@ class _BanknoteFormScreenState extends State<BanknoteFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    // Поки банкнота записується, форму не можна закрити.
+    return PopScope(
+      canPop: !_saving,
+      child: Scaffold(
       appBar: AppBar(
         title:
         Text(widget.note == null ? "Додати банкноту" : "Редагувати банкноту"),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
-          onPressed: _discardAndExit,
+          onPressed: _saving ? null : _discardAndExit,
         ),
       ),
-      body: SingleChildScrollView(
+      body: _photosFailed
+          ? LoadError(onRetry: () => _loadPhotos(widget.note!))
+          : SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Form(
           key: _formKey,
@@ -281,9 +376,14 @@ class _BanknoteFormScreenState extends State<BanknoteFormScreen> {
                       children: [
                         _frontImage == null
                             ? const Text("Немає фото (лицьова)")
-                            : Image.file(_frontImage!, height: 120),
+                            : Image(
+                                image: _frontImage!.thumbnail(480),
+                                height: 120),
                         ElevatedButton.icon(
-                          onPressed: () => _pickImage(true),
+                          onPressed:
+                              _storingPhoto || _saving
+                                  ? null
+                                  : () => _pickImage(true),
                           icon: const Icon(Icons.add_photo_alternate),
                           label: const Text("Лицьова"),
                         ),
@@ -296,9 +396,14 @@ class _BanknoteFormScreenState extends State<BanknoteFormScreen> {
                       children: [
                         _backImage == null
                             ? const Text("Немає фото (зворотна)")
-                            : Image.file(_backImage!, height: 120),
+                            : Image(
+                                image: _backImage!.thumbnail(480),
+                                height: 120),
                         ElevatedButton.icon(
-                          onPressed: () => _pickImage(false),
+                          onPressed:
+                              _storingPhoto || _saving
+                                  ? null
+                                  : () => _pickImage(false),
                           icon: const Icon(Icons.add_photo_alternate_outlined),
                           label: const Text("Зворотна"),
                         ),
@@ -309,13 +414,14 @@ class _BanknoteFormScreenState extends State<BanknoteFormScreen> {
               ),
               const SizedBox(height: 20),
               ElevatedButton.icon(
-                onPressed: _saveBanknote,
+                onPressed: _storingPhoto || _saving ? null : _saveBanknote,
                 icon: const Icon(Icons.save),
                 label: const Text("Зберегти"),
               ),
             ],
           ),
         ),
+      ),
       ),
     );
   }

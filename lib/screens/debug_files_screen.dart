@@ -1,9 +1,8 @@
 // ../screens/debug_files_screen.dart
 
-import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import '../screens/photo_viewer_screen.dart';
+import '../storage/photo_file.dart';
 import '../utils/file_utils.dart';
 
 class DebugFilesScreen extends StatefulWidget {
@@ -14,7 +13,7 @@ class DebugFilesScreen extends StatefulWidget {
 }
 
 class _DebugFilesScreenState extends State<DebugFilesScreen> {
-  List<FileSystemEntity> _files = [];
+  List<PhotoFile> _files = [];
   bool _dirExists = true;
 
   @override
@@ -24,19 +23,15 @@ class _DebugFilesScreenState extends State<DebugFilesScreen> {
   }
 
   Future<void> _loadFiles() async {
-    final dir = await getApplicationDocumentsDirectory();
-    final docs = Directory(dir.path);
+    final files = await PhotoFile.list();
 
-    if (await docs.exists()) {
-      final files = docs.listSync();
+    if (files != null) {
       setState(() {
         _dirExists = true;
-        _files = files
-            .where((f) => f.path.endsWith(".jpg") || f.path.endsWith(".png"))
-            .toList();
+        _files = files;
       });
     } else {
-      print("[DEBUG] Documents directory does not exist yet: ${docs.path}");
+      print("[DEBUG] Documents directory does not exist yet");
       setState(() {
         _dirExists = false;
         _files = [];
@@ -44,7 +39,7 @@ class _DebugFilesScreenState extends State<DebugFilesScreen> {
     }
   }
 
-  Future<void> _deleteFile(File file) async {
+  Future<void> _deleteFile(PhotoFile file) async {
     final success = await FileUtils.deleteFileSafe(file, label: "debug-photo");
     if (success) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -66,7 +61,7 @@ class _DebugFilesScreenState extends State<DebugFilesScreen> {
       body = ListView.builder(
         itemCount: _files.length,
         itemBuilder: (context, index) {
-          final file = File(_files[index].path);
+          final file = _files[index];
           return Card(
             child: ListTile(
               leading: GestureDetector(
@@ -81,8 +76,8 @@ class _DebugFilesScreenState extends State<DebugFilesScreen> {
                     ),
                   );
                 },
-                child: Image.file(
-                  file,
+                child: Image(
+                  image: file.thumbnail(180),
                   width: 60,
                   height: 60,
                   fit: BoxFit.cover,

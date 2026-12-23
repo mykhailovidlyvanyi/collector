@@ -1,15 +1,16 @@
 // ../screens/banknote_detail_screen.dart
 
-import 'dart:io';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../models/banknote.dart';
 import 'banknote_form_screen.dart';
 import '../db/database_helper.dart';
 import 'photo_viewer_screen.dart';
-import '../utils/image_utils.dart';
 import '../utils/file_utils.dart';
 import '../widgets/banknote_image_view.dart';
 import '../widgets/expandable_text.dart';
+import '../widgets/load_error.dart';
 
 class BanknoteDetailScreen extends StatefulWidget {
   final Banknote note;
@@ -21,16 +22,36 @@ class BanknoteDetailScreen extends StatefulWidget {
 
 class _BanknoteDetailScreenState extends State<BanknoteDetailScreen> {
   Banknote? _note;
+  bool _loadFailed = false;
+  StreamSubscription<void>? _externalChanges;
 
   @override
   void initState() {
     super.initState();
     _loadNote();
+    _externalChanges =
+        DatabaseHelper.instance.externalChanges.listen((_) => _loadNote());
+  }
+
+  @override
+  void dispose() {
+    _externalChanges?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadNote() async {
-    final freshNote = await DatabaseHelper.instance.getBanknoteById(widget.note.id!);
+    final Banknote? freshNote;
+    try {
+      freshNote =
+          await DatabaseHelper.instance.getBanknoteById(widget.note.id!);
+    } catch (e) {
+      debugPrint("❌ Не вдалося прочитати банкноту: $e");
+      if (mounted) setState(() => _loadFailed = true);
+      return;
+    }
+    if (!mounted) return;
     setState(() {
+      _loadFailed = false;
       _note = freshNote ?? widget.note;
     });
   }
@@ -41,15 +62,9 @@ class _BanknoteDetailScreenState extends State<BanknoteDetailScreen> {
       await DatabaseHelper.instance.deleteBanknote(note.id!);
 
       // 2. Якщо успішно, видаляємо пов’язані файли через FileUtils
-      if (note.frontImagePath.isNotEmpty) {
-        final frontFile = File(await AppPaths.resolveImagePath(note.frontImagePath));
-        await FileUtils.deleteFileSafe(frontFile, label: "front image");
-      }
-
-      if (note.backImagePath.isNotEmpty) {
-        final backFile = File(await AppPaths.resolveImagePath(note.backImagePath));
-        await FileUtils.deleteFileSafe(backFile, label: "back image");
-      }
+      // Банкноти вже немає, тому збій тут не є помилкою видалення.
+      await FileUtils.deleteStoredPhoto(note.frontImagePath, "front image");
+      await FileUtils.deleteStoredPhoto(note.backImagePath, "back image");
 
       if (mounted) Navigator.pop(context);
     } catch (e) {
@@ -64,6 +79,10 @@ class _BanknoteDetailScreenState extends State<BanknoteDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+
+    if (_loadFailed) {
+      return Scaffold(appBar: AppBar(), body: LoadError(onRetry: _loadNote));
+    }
 
     final note = _note;
     if (note == null) {

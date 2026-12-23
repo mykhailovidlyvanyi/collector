@@ -1,11 +1,14 @@
 // ../screens/photo_viewer_screen.dart
-import 'dart:io';
+import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:flutter/painting.dart';
 import 'dart:typed_data';
-import '../utils/image_utils.dart';
+import '../db/database_helper.dart';
+import '../storage/photo_file.dart';
 
 class PhotoViewerScreen extends StatefulWidget {
   final List<String> imagePaths;
@@ -36,8 +39,9 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
   ScrollPhysics _physics = const BouncingScrollPhysics();
 
   // 🆕 Cache for resolved files
-  List<File?> _resolvedFiles = [];
+  List<PhotoFile?> _resolvedFiles = [];
   bool _isLoading = true;
+  StreamSubscription<void>? _externalChanges;
 
   @override
   void initState() {
@@ -46,9 +50,13 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
     _currentIndex = widget.initialIndex;
 
     // Initialize list with nulls
-    _resolvedFiles = List<File?>.filled(widget.imagePaths.length, null);
+    _resolvedFiles = List<PhotoFile?>.filled(widget.imagePaths.length, null);
 
     _preloadImages();
+    // Фото могли повернути в іншій вкладці: показуємо його актуальну версію.
+    _externalChanges = DatabaseHelper.instance.externalChanges.listen((_) {
+      if (mounted) setState(() {});
+    });
 
     _animationController = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 250))
@@ -61,11 +69,15 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
 
   Future<void> _preloadImages() async {
     for (int i = 0; i < widget.imagePaths.length; i++) {
-      final path = await AppPaths.resolveImagePath(widget.imagePaths[i]);
-      if (mounted) {
-        setState(() {
-          _resolvedFiles[i] = File(path);
-        });
+      try {
+        final file = await PhotoFile.resolve(widget.imagePaths[i]);
+        if (mounted) {
+          setState(() {
+            _resolvedFiles[i] = file;
+          });
+        }
+      } catch (e) {
+        debugPrint("❌ Не вдалося прочитати фото: $e");
       }
     }
     if (mounted) {
@@ -91,6 +103,7 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
 
   @override
   void dispose() {
+    _externalChanges?.cancel();
     _animationController?.dispose();
     _transformationController.dispose();
     _pageController.dispose();
@@ -120,6 +133,24 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
     _animationController!.forward(from: 0);
   }
 
+  /// Миша не гортає PageView, тому на комп'ютері потрібні кнопки.
+  bool get _hasMouse => switch (defaultTargetPlatform) {
+        TargetPlatform.macOS ||
+        TargetPlatform.windows ||
+        TargetPlatform.linux =>
+          true,
+        _ => false,
+      };
+
+  void _showPage(int index) {
+    if (_isEditing || index < 0 || index >= widget.imagePaths.length) return;
+    _pageController.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeOut,
+    );
+  }
+
   void _enterEditMode() {
     setState(() {
       _isEditing = true;
@@ -142,9 +173,7 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
 
   Future<void> _saveRotation() async {
     try {
-      final resolved =
-          await AppPaths.resolveImagePath(widget.imagePaths[_currentIndex]);
-      final file = File(resolved);
+      final file = await PhotoFile.resolve(widget.imagePaths[_currentIndex]);
 
       if (!file.existsSync()) {
         throw Exception("Файл не знайдено");
@@ -163,13 +192,16 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
 
+      // Поворот уже записано: збій далі не має пропонувати зберегти його ще раз.
+      if (mounted) {
+        setState(() {
+          _rotationDegrees = 0;
+          _isEditing = false;
+        });
+      }
+
       // Refresh the current image in our local cache
       await _preloadImages();
-
-      setState(() {
-        _rotationDegrees = 0;
-        _isEditing = false;
-      });
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -210,10 +242,10 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
         child: Transform.rotate(
           angle: _rotationDegrees * math.pi / 180,
           child: Center(
-              child: Image.file(
-            file,
+              child: Image(
+            image: file.image,
             fit: BoxFit.contain,
-            key: ValueKey(file.lastModifiedSync().millisecondsSinceEpoch),
+            key: ValueKey(file.version),
           )),
         ),
       ),
@@ -238,6 +270,25 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
             "${_currentIndex + 1}/${widget.imagePaths.length}",
             style: const TextStyle(color: Colors.white, fontSize: 14),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPageButton({required bool next}) {
+    final target = _currentIndex + (next ? 1 : -1);
+    if (target < 0 || target >= widget.imagePaths.length) {
+      return const SizedBox.shrink();
+    }
+
+    return Align(
+      alignment: next ? Alignment.centerRight : Alignment.centerLeft,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: IconButton.filled(
+          onPressed: () => _showPage(target),
+          icon: Icon(next ? Icons.chevron_right : Icons.chevron_left),
+          tooltip: next ? 'Наступне фото' : 'Попереднє фото',
         ),
       ),
     );
@@ -296,26 +347,41 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen>
             ),
         ],
       ),
-      body: Stack(
-        children: [
-          PageView.builder(
-            physics: _physics,
-            controller: _pageController,
-            itemCount: widget.imagePaths.length,
-            onPageChanged: (index) {
-              setState(() {
-                _currentIndex = index;
-                _transformationController.value = Matrix4.identity();
-                _rotationDegrees = 0;
-              });
-            },
-            itemBuilder: (context, index) {
-              return _buildImage(index);
-            },
+      body: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+              _showPage(_currentIndex - 1),
+          const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+              _showPage(_currentIndex + 1),
+        },
+        child: Focus(
+          autofocus: true,
+          child: Stack(
+            children: [
+              PageView.builder(
+                physics: _physics,
+                controller: _pageController,
+                itemCount: widget.imagePaths.length,
+                onPageChanged: (index) {
+                  setState(() {
+                    _currentIndex = index;
+                    _transformationController.value = Matrix4.identity();
+                    _rotationDegrees = 0;
+                  });
+                },
+                itemBuilder: (context, index) {
+                  return _buildImage(index);
+                },
+              ),
+              _buildCounter(),
+              if (_isEditing) _buildRotationButtons(),
+              if (_hasMouse && !_isEditing) ...[
+                _buildPageButton(next: false),
+                _buildPageButton(next: true),
+              ],
+            ],
           ),
-          _buildCounter(),
-          if (_isEditing) _buildRotationButtons(),
-        ],
+        ),
       ),
     );
   }

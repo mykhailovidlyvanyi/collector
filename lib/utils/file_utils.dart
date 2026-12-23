@@ -1,8 +1,7 @@
 // ..utils/file_utils.dart
 
-import 'dart:io';
 import 'package:path/path.dart' as p;
-import 'image_utils.dart';
+import '../storage/photo_file.dart';
 import 'logger_utils.dart';
 
 class FileUtils {
@@ -12,58 +11,57 @@ class FileUtils {
     if (oldRelativePath == null) return;
     if (p.basename(newFilePath) == oldRelativePath) return;
 
-    final oldFullPath = await AppPaths.resolveImagePath(oldRelativePath);
-    final file = File(oldFullPath);
-
-    if (await file.exists()) {
-      try {
+    // У браузері навіть перевірка наявності читає сховище й може не вдатися.
+    try {
+      final file = await PhotoFile.resolve(oldRelativePath);
+      if (await file.exists()) {
         await file.delete();
-        logMsg("DELETE", "Видалено старе $label фото: $oldFullPath");
-      } catch (e) {
-        logMsg("DELETE-ERR",
-            "Не вдалося видалити старе $label фото: $oldFullPath ($e)");
+        logMsg("DELETE", "Видалено старе $label фото: ${file.path}");
+      } else {
+        logMsg("DELETE-SKIP", "Старе $label фото вже відсутнє: ${file.path}");
       }
-    } else {
-      logMsg("DELETE-SKIP", "Старе $label фото вже відсутнє: $oldFullPath");
+    } catch (e) {
+      logMsg("DELETE-ERR",
+          "Не вдалося видалити старе $label фото: $oldRelativePath ($e)");
     }
   }
 
   /// Видаляє проміжні (неактуальні) файли.
   static Future<void> deleteTemporaryFiles(
-      List<File> files, File keep, String label) async {
+      List<PhotoFile> files, PhotoFile keep, String label) async {
     for (final f in files) {
       if (f.path == keep.path) continue;
 
-      if (await f.exists()) {
-        try {
+      try {
+        if (await f.exists()) {
           await f.delete();
           logMsg("DELETE", "Видалено проміжне $label фото: ${f.path}");
-        } catch (e) {
-          logMsg("DELETE-ERR",
-              "Не вдалося видалити проміжне $label фото: ${f.path} ($e)");
+        } else {
+          logMsg("DELETE-SKIP", "Проміжне $label фото вже відсутнє: ${f.path}");
         }
-      } else {
-        logMsg("DELETE-SKIP", "Проміжне $label фото вже відсутнє: ${f.path}");
+      } catch (e) {
+        logMsg("DELETE-ERR",
+            "Не вдалося видалити проміжне $label фото: ${f.path} ($e)");
       }
     }
   }
 
   /// Видаляє тимчасові файли (коли скасували створення/редагування).
-  static Future<void> deleteCancelledFiles(List<File> files, String label) async {
+  static Future<void> deleteCancelledFiles(List<PhotoFile> files, String label) async {
     for (final f in files) {
-      if (await f.exists()) {
-        try {
+      try {
+        if (await f.exists()) {
           await f.delete();
           logMsg("CANCEL", "Видалено тимчасове $label фото: ${f.path}");
-        } catch (e) {
-          logMsg("CANCEL-ERR", "Не вдалося видалити фото: ${f.path} ($e)");
         }
+      } catch (e) {
+        logMsg("CANCEL-ERR", "Не вдалося видалити фото: ${f.path} ($e)");
       }
     }
   }
 
   /// Безпечне видалення у dispose (із логуванням помилок).
-  static Future<void> deleteOnDispose(List<File> files, String label) async {
+  static Future<void> deleteOnDispose(List<PhotoFile> files, String label) async {
     for (final f in files) {
       f.delete().then((_) {
         logMsg("DISPOSE", "Видалено тимчасове $label фото: ${f.path}");
@@ -74,20 +72,28 @@ class FileUtils {
     }
   }
 
+  /// Видаляє фото за іменем із БД. Помилки лише записує в лог.
+  static Future<void> deleteStoredPhoto(String stored, String label) async {
+    if (stored.isEmpty) return;
+    try {
+      await deleteFileSafe(await PhotoFile.resolve(stored), label: label);
+    } catch (e) {
+      logMsg("DELETE-ERR", "Не вдалося видалити $label: $stored ($e)");
+    }
+  }
+
   /// Універсальне видалення одного файлу (без UI).
-  static Future<bool> deleteFileSafe(File file, {String label = "file"}) async {
-    if (await file.exists()) {
-      try {
+  static Future<bool> deleteFileSafe(PhotoFile file, {String label = "file"}) async {
+    try {
+      if (await file.exists()) {
         await file.delete();
         logMsg("DELETE", "Видалено $label: ${file.path}");
         return true;
-      } catch (e) {
-        logMsg("DELETE-ERR", "Не вдалося видалити $label: ${file.path} ($e)");
-        return false;
       }
-    } else {
       logMsg("DELETE-SKIP", "$label вже відсутній: ${file.path}");
-      return false;
+    } catch (e) {
+      logMsg("DELETE-ERR", "Не вдалося видалити $label: ${file.path} ($e)");
     }
+    return false;
   }
 }

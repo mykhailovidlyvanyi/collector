@@ -1,9 +1,8 @@
 // ../widgets/banknote_card.dart
 
-import 'dart:io';
 import 'package:flutter/material.dart';
 import '../models/banknote.dart';
-import '../utils/image_utils.dart';
+import '../storage/photo_file.dart';
 
 class BanknoteCard extends StatelessWidget {
   final Banknote note;
@@ -31,12 +30,12 @@ class BanknoteCard extends StatelessWidget {
 
     return Card(
       child: ListTile(
-        leading: FutureBuilder<String>(
-          future: AppPaths.resolveImagePath(note.frontImagePath),
+        leading: FutureBuilder<PhotoFile>(
+          future: PhotoFile.resolve(note.frontImagePath),
           builder: (context, snapshot) {
-            if (snapshot.hasData && File(snapshot.data!).existsSync()) {
-              return Image.file(
-                File(snapshot.data!),
+            if (snapshot.hasData && snapshot.data!.existsSync()) {
+              return Image(
+                image: snapshot.data!.thumbnail(180),
                 width: 60,
                 height: 60,
                 fit: BoxFit.cover,

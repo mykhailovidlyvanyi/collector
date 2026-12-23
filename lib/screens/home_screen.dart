@@ -1,5 +1,7 @@
 // ../screens/home_screen.dart
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../db/database_helper.dart';
 import '../models/banknote.dart';
@@ -7,6 +9,7 @@ import 'banknote_form_screen.dart';
 import 'banknote_detail_screen.dart';
 import 'debug_files_screen.dart';
 import '../widgets/banknote_card.dart';
+import '../widgets/load_error.dart';
 
 enum FilterType { currency, country }
 
@@ -69,6 +72,9 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   List<Banknote> _notes = [];
+  bool _loaded = false; // колекцію хоч раз прочитано
+  bool _loadFailed = false;
+  StreamSubscription<void>? _externalChanges;
   SortOption _sortOption = SortOption.currencyDenominationYear;
 
   FilterType? _filterType;
@@ -83,11 +89,27 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _loadNotes();
+    _externalChanges =
+        DatabaseHelper.instance.externalChanges.listen((_) => _loadNotes());
+  }
+
+  @override
+  void dispose() {
+    _externalChanges?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadNotes() async {
-    final data =
-    await DatabaseHelper.instance.getBanknotes(orderBy: _sortOption.orderBy);
+    final List<Banknote> data;
+    try {
+      data = await DatabaseHelper.instance
+          .getBanknotes(orderBy: _sortOption.orderBy);
+    } catch (e) {
+      debugPrint("❌ Не вдалося прочитати колекцію: $e");
+      if (mounted) setState(() => _loadFailed = true);
+      return;
+    }
+    if (!mounted) return;
 
     final countries = data
         .map((n) => n.country)
@@ -107,6 +129,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _notes = data;
+      _loaded = true;
+      _loadFailed = false;
       _countries = countries;
       _currencies = currencies;
     });
@@ -237,7 +261,9 @@ class _HomeScreenState extends State<HomeScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                _filterType == null || _selectedValue == null
+                !_loaded || _loadFailed
+                    ? "Моя колекція"
+                    : _filterType == null || _selectedValue == null
                     ? "Моя колекція ($notesCount)"
                     : "Моя колекція ($filteredCount/$notesCount)",
                 style: const TextStyle(
@@ -293,7 +319,11 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
         ],
       ),
-      body: _filteredNotes.isEmpty
+      body: _loadFailed
+          ? LoadError(onRetry: _loadNotes)
+          : !_loaded
+          ? const Center(child: CircularProgressIndicator())
+          : _filteredNotes.isEmpty
           ? const Center(child: Text("Немає банкнот"))
           : ListView.builder(
         itemCount: _filteredNotes.length,

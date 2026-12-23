@@ -1,8 +1,7 @@
 // ../widgets/banknote_image_view.dart
 
-import 'dart:io';
 import 'package:flutter/material.dart';
-import '../utils/image_utils.dart';
+import '../storage/photo_file.dart';
 import '../screens/photo_viewer_screen.dart';
 
 class BanknoteImageView extends StatelessWidget {
@@ -33,8 +32,8 @@ class BanknoteImageView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<String>(
-      future: AppPaths.resolveImagePath(imagePath),
+    return FutureBuilder<PhotoFile>(
+      future: PhotoFile.resolve(imagePath),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return SizedBox(
@@ -43,7 +42,7 @@ class BanknoteImageView extends StatelessWidget {
           );
         }
 
-        if (!snapshot.hasData || !File(snapshot.data!).existsSync()) {
+        if (!snapshot.hasData || !snapshot.data!.existsSync()) {
           return SizedBox(
             height: height,
             child: const Center(child: Icon(Icons.broken_image, size: 100)),
@@ -52,8 +51,8 @@ class BanknoteImageView extends StatelessWidget {
 
         return GestureDetector(
           onTap: () => _openPhotoViewer(context),
-          child: Image.file(
-            File(snapshot.data!),
+          child: Image(
+            image: snapshot.data!.thumbnail(1200),
             height: height,
             fit: BoxFit.contain,
           ),

@@ -1,11 +1,11 @@
 {
-    "name": "collector",
-    "short_name": "collector",
+    "name": "Моя колекція банкнот",
+    "short_name": "Collector",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#02231E",
+    "theme_color": "#02231E",
+    "description": "Моя колекція банкнот",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
