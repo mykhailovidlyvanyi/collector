@@ -1,10 +1,14 @@
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+
+import '../utils/logger_utils.dart';
+import '../utils/photo_format.dart';
+import 'photo_encoder_io.dart';
 
 class PhotoFile {
   PhotoFile._(this._file);
@@ -19,12 +23,30 @@ class PhotoFile {
   static Future<PhotoFile> resolve(String stored) async =>
       PhotoFile._(File(p.join(await _docsDir(), stored)));
 
-  /// Копіює вибране фото у Documents.
+  /// Зберігає вибране фото у Documents.
   static Future<PhotoFile> save(XFile picked, String prefix) async {
-    final ext = p.extension(picked.path);
+    var bytes = await picked.readAsBytes();
+    // На iOS фото вже стиснув плагін. На Android його помилка закрила б
+    // додаток, тому там стискаємо самі.
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        (isHeic(bytes) || isJpeg(bytes) || isPng(bytes))) {
+      try {
+        bytes = await reencodePhoto(bytes) ?? bytes;
+      } catch (e) {
+        logMsg("ADD-ERR", "Не вдалося стиснути фото, лишаємо оригінал: $e");
+      }
+    }
+
+    final ext = photoExtension(bytes, p.extension(picked.path));
     final name = "${DateTime.now().millisecondsSinceEpoch}_$prefix$ext";
     final photo = await resolve(name);
-    await File(picked.path).copy(photo.path);
+    try {
+      await photo.writeAsBytes(bytes);
+    } catch (_) {
+      // Не лишаємо обрізаний файл, якщо забракло місця.
+      if (await photo.exists()) await photo.delete();
+      rethrow;
+    }
     return photo;
   }
 

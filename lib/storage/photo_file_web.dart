@@ -7,6 +7,8 @@ import 'package:flutter/widgets.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 
+import '../utils/photo_format.dart';
+import 'photo_encoder_web.dart';
 import 'unsupported_photo_exception.dart';
 import 'web_storage.dart';
 
@@ -29,11 +31,22 @@ class PhotoFile {
   }
 
   static Future<PhotoFile> save(XFile picked, String prefix) async {
-    final bytes = await picked.readAsBytes();
+    var bytes = await picked.readAsBytes();
+
+    if (isHeic(bytes)) {
+      // HEIC показує лише Safari, тому зберігаємо JPEG, який відкриється всюди.
+      final jpeg = await reencodePhoto(bytes, 'image/jpeg');
+      if (jpeg == null) throw UnsupportedPhotoException(picked.name);
+      bytes = jpeg;
+    } else if (isJpeg(bytes) || isPng(bytes)) {
+      final smaller = await reencodePhoto(
+          bytes, isJpeg(bytes) ? 'image/jpeg' : 'image/png');
+      if (smaller != null && smaller.length < bytes.length) bytes = smaller;
+    }
     if (!await _canDecode(bytes)) throw UnsupportedPhotoException(picked.name);
 
     // У браузері path — це blob-адреса, розширення є лише в імені.
-    final ext = p.extension(picked.name);
+    final ext = photoExtension(bytes, p.extension(picked.name));
     return PhotoFile._(
         "${DateTime.now().millisecondsSinceEpoch}_$prefix$ext", true)
       .._picked = bytes;
@@ -54,7 +67,7 @@ class PhotoFile {
     _committed = false;
   }
 
-  /// Наприклад, HEIC показує лише Safari.
+  /// Чи вміє браузер показати це фото.
   static Future<bool> _canDecode(Uint8List bytes) async {
     try {
       final codec = await ui.instantiateImageCodec(bytes, targetWidth: 64);

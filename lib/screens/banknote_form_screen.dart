@@ -9,6 +9,7 @@ import '../storage/photo_file.dart';
 import '../storage/unsupported_photo_exception.dart';
 import '../utils/logger_utils.dart';
 import '../utils/file_utils.dart';
+import '../utils/photo_format.dart';
 import '../widgets/load_error.dart';
 
 class BanknoteFormScreen extends StatefulWidget {
@@ -101,10 +102,41 @@ class _BanknoteFormScreenState extends State<BanknoteFormScreen> {
       ),
     );
 
-    if (source == null) return;
+    if (source == null || !mounted) return;
 
-    final picked = await picker.pickImage(source: source);
-    if (picked != null && mounted) {
+    // На телефоні плагін стискає фото ще до повернення з pickImage, тож форму
+    // блокуємо одразу. У вебі не можна: старі браузери не повідомляють про
+    // скасування вибору, і форма лишилася б заблокованою.
+    if (!kIsWeb) setState(() => _storingPhoto = true);
+
+    final XFile? picked;
+    try {
+      // У вебі фото стискає PhotoFile.save: плагін зіпсував би HEIC, залишивши
+      // йому старе розширення з іншим вмістом. На Android теж: там плагін
+      // псує дрібний малюнок, а його помилка закриває додаток.
+      final pluginResizes =
+          !kIsWeb && defaultTargetPlatform != TargetPlatform.android;
+      final maxSide = pluginResizes ? maxPhotoSide.toDouble() : null;
+      picked = await picker.pickImage(
+        source: source,
+        maxWidth: maxSide,
+        maxHeight: maxSide,
+        imageQuality: pluginResizes ? photoQuality : null,
+      );
+    } catch (e) {
+      logMsg("ADD-ERR", "Не вдалося отримати фото: $e");
+      if (mounted) setState(() => _storingPhoto = false);
+      _showMessage(
+          "Не вдалося отримати фото. Перевірте доступ до камери й галереї");
+      return;
+    }
+
+    if (picked == null) {
+      if (mounted) setState(() => _storingPhoto = false);
+      return;
+    }
+
+    if (mounted) {
       setState(() => _storingPhoto = true);
 
       final PhotoFile newFile;
